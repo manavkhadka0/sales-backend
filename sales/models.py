@@ -236,6 +236,7 @@ class Order(models.Model):
         ("Pending", "Pending"),
         ("Processing", "Processing"),
         ("Verified", "Verified"),
+        ("Confirmed", "Confirmed"),
         ("Sent to Dash", "Sent to Dash"),
         ("Sent to YDM", "Sent to YDM"),
         ("Sent to Daraz", "Sent to Daraz"),

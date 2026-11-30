@@ -650,6 +650,7 @@ class OrderListCreateView(generics.ListCreateAPIView):
                     order_status__in=[
                         "Pending",
                         "Processing",
+                        "Confirmed",
                         "Sent to Dash",
                         "Indrive",
                         "Returned By PicknDrop",
@@ -672,6 +673,7 @@ class OrderListCreateView(generics.ListCreateAPIView):
                     order_status__in=[
                         "Pending",
                         "Processing",
+                        "Confirmed",
                         "Sent to Dash",
                         "Indrive",
                         "Returned By PicknDrop",
@@ -1608,6 +1610,7 @@ class OrderDetailUpdateView(generics.RetrieveUpdateAPIView):
                 "Pending",
                 "Processing",
                 "Verified",
+                "Confirmed",
                 "Sent to Dash",
                 "Sent to YDM",
                 "Sent to Daraz",

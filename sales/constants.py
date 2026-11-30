@@ -11,6 +11,7 @@ ACTIVE_ORDER_STATUSES = [
     "Sent to PicknDrop",
     "Sent to Pathao",
     "Processing",
+    "Confirmed",
 ]
 
 # Statuses that are cancelled, returned, or pending return and thus excluded from sales/revenue
