@@ -19,9 +19,13 @@ from account.models import CustomUser, Franchise
 from sales.models import Order, OrderProduct
 
 from .filters import OrderCSVExportFilter
-from .selectors import get_bulk_oil_orders
+from .selectors import get_bulk_oil_orders, get_eastern_franchise_orders
 from .serializers import OrderSelectedExportSerializer
-from .services import BulkOilExportService, OrderExportService
+from .services import (
+    BulkOilExportService,
+    EasternFranchiseExportService,
+    OrderExportService,
+)
 
 # Create your views here.
 
@@ -2501,6 +2505,57 @@ class BulkOilOrdersExcelExportView(APIView):
             )
 
         return BulkOilExportService.export_to_excel_response(
+            orders=orders,
+            start_date=start_date,
+            end_date=end_date,
+        )
+
+    def get(self, request, *args, **kwargs):
+        return self._export(request, request.query_params)
+
+    def post(self, request, *args, **kwargs):
+        return self._export(request, request.data)
+
+
+class EasternFranchiseOrdersExcelExportView(APIView):
+    """
+    Downloads an Excel (.xlsx) of orders from Sankhamul, Jhamsikhel, and Lagankhel
+    franchises where the location is Dharan, Itahari, or nearby eastern areas.
+
+    Sheets:
+      1. Overview Summary
+      2. All Orders
+      3. One sheet per franchise (Sankhamul / Jhamsikhel / Lagankhel)
+
+    Optional query params:
+      - start_date / date_from (YYYY-MM-DD)
+      - end_date / date_to (YYYY-MM-DD)
+      - order_status
+    """
+
+    permission_classes = [AllowAny]
+
+    def _export(self, request, params):
+        orders, start_date, end_date = get_eastern_franchise_orders(params)
+
+        if not orders:
+            period = "all dates"
+            if start_date and end_date:
+                period = (
+                    f"{start_date.strftime('%Y-%m-%d')} to "
+                    f"{end_date.strftime('%Y-%m-%d')}"
+                )
+            return Response(
+                {
+                    "error": (
+                        "No orders found for Sankhamul / Jhamsikhel / Lagankhel "
+                        f"with Dharan, Itahari or nearby locations ({period})."
+                    )
+                },
+                status=status.HTTP_404_NOT_FOUND,
+            )
+
+        return EasternFranchiseExportService.export_to_excel_response(
             orders=orders,
             start_date=start_date,
             end_date=end_date,

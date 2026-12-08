@@ -2,6 +2,7 @@ from django.urls import path
 
 from .views import (
     BulkOilOrdersExcelExportView,
+    EasternFranchiseOrdersExcelExportView,
     OrderCSVExportView,
     OrderExportWithoutOfficeVisitView,
     OrderSelectedExportView,
@@ -57,5 +58,10 @@ urlpatterns = [
         "export-bulk-oil-orders/",
         BulkOilOrdersExcelExportView.as_view(),
         name="export-bulk-oil-orders",
+    ),
+    path(
+        "export-eastern-franchise-orders/",
+        EasternFranchiseOrdersExcelExportView.as_view(),
+        name="export-eastern-franchise-orders",
     ),
 ]
