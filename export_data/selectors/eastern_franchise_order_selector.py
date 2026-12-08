@@ -1,14 +1,15 @@
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from functools import reduce
 from operator import or_
 from typing import Any, Dict, List, Optional, Tuple
 
-from django.db.models import Prefetch, Q, QuerySet
+from django.db.models import DateField, Prefetch, Q, QuerySet
+from django.db.models.functions import Cast, Coalesce
 from django.utils import timezone
 
 from sales.models import Order, OrderProduct
 
-TARGET_FRANCHISES = ("sankhamul", "jhamsikhel", "lagankhel")
+TARGET_FRANCHISES = ("bhaktapur", "sankhamul", "jhamsikhel")
 
 # Dharan, Itahari, and nearby eastern corridor locations
 EASTERN_LOCATION_KEYWORDS = (
@@ -71,6 +72,11 @@ def _parse_date(date_val: Any) -> Optional[date]:
         return None
 
 
+def _three_months_ago_cutoff() -> date:
+    """Date exactly ~3 months ago. Orders on/after this day are excluded."""
+    return timezone.localdate() - timedelta(days=90)
+
+
 def _build_franchise_q() -> Q:
     return reduce(
         or_,
@@ -92,29 +98,40 @@ def _build_location_q(keywords: Tuple[str, ...] = EASTERN_LOCATION_KEYWORDS) -> 
 
 def get_eastern_franchise_orders(
     params: Optional[Dict[str, Any]] = None,
-) -> Tuple[List[Order], Optional[date], Optional[date]]:
+) -> Tuple[List[Order], Optional[date], date]:
     """
-    Returns orders from Sankhamul, Jhamsikhel, and Lagankhel franchises
+    Returns orders from Bhaktapur, Sankhamul, and Jhamsikhel franchises
     where delivery location matches Dharan, Itahari, or nearby areas.
 
+    Date range is always from the earliest order up to (but not including)
+    3 months ago — the last 3 months of data are excluded.
+
     Optional query params:
-        - start_date / date_from (YYYY-MM-DD)
-        - end_date / date_to (YYYY-MM-DD)
+        - start_date / date_from (YYYY-MM-DD) — narrow from the start
         - order_status
     """
     data = params.copy() if params else {}
 
     start_date = _parse_date(data.get("start_date") or data.get("date_from"))
-    end_date = _parse_date(data.get("end_date") or data.get("date_to"))
+    cutoff_date = _three_months_ago_cutoff()
+    # End of included range = day before cutoff (last included day)
+    end_date = cutoff_date - timedelta(days=1)
     order_status = (data.get("order_status") or "").strip()
 
     qs = get_eastern_franchise_orders_base_queryset()
     qs = qs.filter(_build_franchise_q()).filter(_build_location_q())
 
+    # Effective order date = order.date if set, otherwise created_at date
+    qs = qs.annotate(
+        effective_date=Coalesce(
+            "date",
+            Cast("created_at", DateField()),
+        )
+    ).filter(effective_date__lt=cutoff_date)
+
     if start_date:
-        qs = qs.filter(Q(created_at__date__gte=start_date) | Q(date__gte=start_date))
-    if end_date:
-        qs = qs.filter(Q(created_at__date__lte=end_date) | Q(date__lte=end_date))
+        qs = qs.filter(effective_date__gte=start_date)
+
     if order_status:
         qs = qs.filter(order_status__iexact=order_status)
 

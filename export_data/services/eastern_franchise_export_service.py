@@ -14,7 +14,7 @@ from sales.models import Order
 
 class EasternFranchiseExportService:
     """
-    Multi-sheet Excel export for Sankhamul / Jhamsikhel / Lagankhel orders
+    Multi-sheet Excel export for Bhaktapur / Sankhamul / Jhamsikhel orders
     destined for Dharan, Itahari, and nearby locations.
     """
 
@@ -71,7 +71,7 @@ class EasternFranchiseExportService:
     )
 
     # Preferred sheet order for the three target franchises
-    FRANCHISE_SHEET_ORDER = ("sankhamul", "jhamsikhel", "lagankhel")
+    FRANCHISE_SHEET_ORDER = ("bhaktapur", "sankhamul", "jhamsikhel")
 
     @classmethod
     def build_excel_workbook(
@@ -107,7 +107,7 @@ class EasternFranchiseExportService:
         )
         cls._populate_orders_sheet(all_orders_sheet, orders, sheet_label="All Franchises")
 
-        # Prefer Sankhamul / Jhamsikhel / Lagankhel order, then any remaining names
+        # Prefer Bhaktapur / Sankhamul / Jhamsikhel order, then any remaining names
         ordered_names = cls._ordered_franchise_names(franchise_orders_map)
         for franchise_name in ordered_names:
             f_orders = franchise_orders_map[franchise_name]
@@ -151,7 +151,7 @@ class EasternFranchiseExportService:
         title_font = Font(name="Segoe UI", size=14, bold=True, color="1F497D")
         sub_font = Font(name="Segoe UI", size=10, italic=True, color="595959")
 
-        ws["A1"] = "Eastern Region Orders — Sankhamul / Jhamsikhel / Lagankhel"
+        ws["A1"] = "Eastern Region Orders — Bhaktapur / Sankhamul / Jhamsikhel"
         ws["A1"].font = title_font
 
         date_label = "All dates"

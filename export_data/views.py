@@ -2519,17 +2519,19 @@ class BulkOilOrdersExcelExportView(APIView):
 
 class EasternFranchiseOrdersExcelExportView(APIView):
     """
-    Downloads an Excel (.xlsx) of orders from Sankhamul, Jhamsikhel, and Lagankhel
+    Downloads an Excel (.xlsx) of orders from Bhaktapur, Sankhamul, and Jhamsikhel
     franchises where the location is Dharan, Itahari, or nearby eastern areas.
+
+    Date range: from the earliest order through the day before 3 months ago
+    (the last 3 months of data are always excluded).
 
     Sheets:
       1. Overview Summary
       2. All Orders
-      3. One sheet per franchise (Sankhamul / Jhamsikhel / Lagankhel)
+      3. One sheet per franchise (Bhaktapur / Sankhamul / Jhamsikhel)
 
     Optional query params:
-      - start_date / date_from (YYYY-MM-DD)
-      - end_date / date_to (YYYY-MM-DD)
+      - start_date / date_from (YYYY-MM-DD) — narrow from the start
       - order_status
     """
 
@@ -2539,8 +2541,8 @@ class EasternFranchiseOrdersExcelExportView(APIView):
         orders, start_date, end_date = get_eastern_franchise_orders(params)
 
         if not orders:
-            period = "all dates"
-            if start_date and end_date:
+            period = f"through {end_date.strftime('%Y-%m-%d')} (excluding last 3 months)"
+            if start_date:
                 period = (
                     f"{start_date.strftime('%Y-%m-%d')} to "
                     f"{end_date.strftime('%Y-%m-%d')}"
@@ -2548,7 +2550,7 @@ class EasternFranchiseOrdersExcelExportView(APIView):
             return Response(
                 {
                     "error": (
-                        "No orders found for Sankhamul / Jhamsikhel / Lagankhel "
+                        "No orders found for Bhaktapur / Sankhamul / Jhamsikhel "
                         f"with Dharan, Itahari or nearby locations ({period})."
                     )
                 },
