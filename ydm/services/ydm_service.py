@@ -96,8 +96,12 @@ def push_order_to_ydm(order) -> dict:
 
     try:
         response = client.create_order(payload)
-        tracking_number = response.get("tracking_number") or response.get(
-            "tracking_code"
+        nested_data = response.get("data") if isinstance(response.get("data"), dict) else {}
+        tracking_number = (
+            response.get("tracking_number")
+            or response.get("tracking_code")
+            or nested_data.get("tracking_number")
+            or nested_data.get("tracking_code")
         )
         if tracking_number:
             order.tracking_code = tracking_number

@@ -22,6 +22,7 @@ from django_filters import rest_framework as django_filters
 from django_filters.rest_framework import DjangoFilterBackend
 from rest_framework import filters as rest_filters
 from rest_framework import generics, serializers, status
+from rest_framework.exceptions import ValidationError
 from rest_framework.pagination import PageNumberPagination
 from rest_framework.parsers import FormParser, JSONParser, MultiPartParser
 from rest_framework.permissions import AllowAny, IsAuthenticated
@@ -65,6 +66,7 @@ from .serializers import (
     RawMaterialSerializer,
 )
 from .services.inventory_export_service import InventoryChangeLogExportService
+from .services.order_logistics_service import sync_order_to_ydm_if_needed
 from .utils import (
     append_force_order_remark,
     append_order_status_comments,
@@ -931,119 +933,123 @@ class OrderUpdateView(generics.UpdateAPIView):
     permission_classes = [IsAuthenticated]
 
     def update(self, request, *args, **kwargs):
+        partial = kwargs.pop("partial", False)
         order = self.get_object()
         previous_status = order.order_status
+        previous_logistics = order.logistics
         comment = request.data.get("comment", None)
-        logistics = request.data.get("logistics", None)
-        order_status = request.data.get("order_status", None)
+        req_logistics = request.data.get("logistics", None) or None
+        req_status = request.data.get("order_status", None) or None
+
+        data = (
+            request.data.copy()
+            if hasattr(request.data, "copy")
+            else dict(request.data)
+        )
 
         # -----------------------------------------
-        # 1️⃣ HANDLE FREE DELIVERY TOGGLE (+/- 100)
+        # 1️⃣ LOGISTICS CHANGE LOGIC & ORDER STATUS SHORTCUTS
         # -----------------------------------------
-        new_is_delivery_free = request.data.get("is_delivery_free", None)
-        if new_is_delivery_free is not None:
-            handle_free_delivery_toggle(order, new_is_delivery_free)
-            order.save()
-
-        # -----------------------------------------
-        # 2️⃣ LOGISTICS CHANGE LOGIC & ORDER STATUS SHORTCUTS
-        # -----------------------------------------
-        if logistics or order_status:
+        if req_logistics is not None or req_status is not None:
             resolved_logistics, resolved_status = resolve_order_logistics_and_status(
-                logistics or order.logistics,
-                order_status or order.order_status,
+                req_logistics,
+                req_status,
                 previous_status,
+                current_logistics=previous_logistics,
             )
-            order.logistics = resolved_logistics
-            order.order_status = resolved_status
+            data["logistics"] = resolved_logistics
+            data["order_status"] = resolved_status
+        else:
+            resolved_logistics = previous_logistics
+            resolved_status = previous_status
 
-            already_sent_to_ydm = OrderChangeLog.objects.filter(
-                order=order, new_status="Sent to YDM"
-            ).exists()
-
-            # Push to YDM BEFORE saving — status is only persisted on success
-            if (
-                resolved_status == "Sent to YDM"
-                and previous_status != "Sent to YDM"
-                and resolved_logistics == "YDM"
-                and not already_sent_to_ydm
-            ):
-                from ydm.services.ydm_service import push_order_to_ydm
-
-                print(
-                    f"[YDM] Pushing order pk={order.pk} to YDM before saving status..."
-                )
-                push_order_to_ydm(order)  # raises ValidationError on failure
-                print("[YDM] Push successful — saving order status 'Sent to YDM'.")
-
-            order.save()
-
-        # -----------------------------------------
-        # 4️⃣ PERFORM DRF NORMAL UPDATE
-        # -----------------------------------------
-        response = super().update(request, *args, **kwargs)
-        order.refresh_from_db()
-
-        # -----------------------------------------
-        # 5️⃣ ORDER STATUS CHANGE LOG ENTRY
-        # -----------------------------------------
-        new_status = order.order_status
-        if new_status != previous_status:
-            create_order_log(
-                order, previous_status, new_status, user=request.user, comment=comment
+        # Never let stale Daraz tracking_code/package_code in payload overwrite YDM values
+        if (
+            resolved_status == "Sent to YDM"
+            and resolved_logistics == "YDM"
+            and (
+                previous_status != "Sent to YDM"
+                or previous_logistics != "YDM"
+                or bool(order.package_code)
             )
-            # If logistics is YDM, manage the cancelled charge on AssignOrder based on status transitions
-            if order.logistics == "YDM":
-                # 5a. YDM push already succeeded before save — nothing to do here
+        ):
+            data.pop("tracking_code", None)
+            data.pop("package_code", None)
 
-                cancelled_statuses = [
-                    "Cancelled",
-                    "Return Pending",
-                    "Returned By Customer",
-                    "Returned By YDM",
-                ]
-                if (
-                    new_status in cancelled_statuses
-                    and previous_status not in cancelled_statuses
-                ):
-                    from logistics.models import YdmLogisticsSetting
+        serializer = self.get_serializer(order, data=data, partial=partial)
+        serializer.is_valid(raise_exception=True)
 
-                    setting = YdmLogisticsSetting.load()
-                    for assignment in order.assign_orders.all():
-                        assignment.ydm_cancelled_charge = setting.cancelled_charge
-                        assignment.save()
-                elif (
-                    previous_status in cancelled_statuses
-                    and new_status not in cancelled_statuses
-                ):
-                    for assignment in order.assign_orders.all():
-                        assignment.ydm_cancelled_charge = None
-                        assignment.save()
+        with transaction.atomic():
+            # -----------------------------------------
+            # 2️⃣ HANDLE FREE DELIVERY TOGGLE (+/- 100)
+            # -----------------------------------------
+            new_is_delivery_free = request.data.get("is_delivery_free", None)
+            if new_is_delivery_free is not None:
+                handle_free_delivery_toggle(order, new_is_delivery_free)
+                order.save(update_fields=["is_delivery_free", "total_amount"])
 
-        # -----------------------------------------
-        # 6️⃣ HANDLE ORDER CANCELLATION / RETURNS
-        # -----------------------------------------
-        return_statuses = [
-            "Cancelled",
-            "Returned By Customer",
-            "Returned By Dash",
-            "Returned By YDM",
-            "Returned By PicknDrop",
-            "Returned By Daraz",
-            "Returned By Pathao",
-        ]
+            # -----------------------------------------
+            # 3️⃣ PERFORM DRF NORMAL UPDATE, INVENTORY SYNC & YDM PUSH
+            # -----------------------------------------
+            order = serializer.save()
+            new_status = order.order_status
 
-        is_returning = new_status in return_statuses
-        was_returning = previous_status in return_statuses
+            return_statuses = [
+                "Cancelled",
+                "Returned By Customer",
+                "Returned By Dash",
+                "Returned By YDM",
+                "Returned By PicknDrop",
+                "Returned By Daraz",
+                "Returned By Pathao",
+            ]
 
-        if is_returning != was_returning:
-            with transaction.atomic():
+            is_returning = new_status in return_statuses
+            was_returning = previous_status in return_statuses
+
+            if is_returning != was_returning:
                 if is_returning:
                     restore_order_inventory(order, request.user)
                 else:
                     deduct_order_inventory(order, request.user)
 
-        return response
+            sync_order_to_ydm_if_needed(order, previous_status, previous_logistics)
+
+            # -----------------------------------------
+            # 4️⃣ ORDER STATUS CHANGE LOG ENTRY
+            # -----------------------------------------
+            if new_status != previous_status:
+                create_order_log(
+                    order, previous_status, new_status, user=request.user, comment=comment
+                )
+                # If logistics is YDM, manage the cancelled charge on AssignOrder based on status transitions
+                if order.logistics == "YDM":
+                    cancelled_statuses = [
+                        "Cancelled",
+                        "Return Pending",
+                        "Returned By Customer",
+                        "Returned By YDM",
+                    ]
+                    if (
+                        new_status in cancelled_statuses
+                        and previous_status not in cancelled_statuses
+                    ):
+                        from logistics.models import YdmLogisticsSetting
+
+                        setting = YdmLogisticsSetting.load()
+                        for assignment in order.assign_orders.all():
+                            assignment.ydm_cancelled_charge = setting.cancelled_charge
+                            assignment.save()
+                    elif (
+                        previous_status in cancelled_statuses
+                        and new_status not in cancelled_statuses
+                    ):
+                        for assignment in order.assign_orders.all():
+                            assignment.ydm_cancelled_charge = None
+                            assignment.save()
+
+        order.refresh_from_db()
+        return Response(self.get_serializer(order).data)
 
 
 class CommissionPaymentView(generics.UpdateAPIView):
@@ -1498,6 +1504,7 @@ class OrderDetailUpdateView(generics.RetrieveUpdateAPIView):
         try:
             instance = self.get_object()
             old_status = instance.order_status
+            previous_logistics = instance.logistics
             comment = request.data.get("comment", None)
             # Create a dictionary only with fields that are actually provided in the request
             modified_data = {}
@@ -1505,14 +1512,15 @@ class OrderDetailUpdateView(generics.RetrieveUpdateAPIView):
             # Handle order products separately
             order_products = None
 
-            logistics = request.data.get("logistics", None)
-            order_status = request.data.get("order_status", None)
+            logistics = request.data.get("logistics", None) or None
+            order_status = request.data.get("order_status", None) or None
             if logistics is not None or order_status is not None:
                 resolved_logistics, resolved_status = (
                     resolve_order_logistics_and_status(
-                        logistics or instance.logistics,
-                        order_status or instance.order_status,
-                        instance.order_status,
+                        logistics,
+                        order_status,
+                        old_status,
+                        current_logistics=previous_logistics,
                     )
                 )
                 modified_data["logistics"] = resolved_logistics
@@ -1596,15 +1604,9 @@ class OrderDetailUpdateView(generics.RetrieveUpdateAPIView):
             # Update the instance with only the modified fields
             serializer = self.get_serializer(instance, data=modified_data, partial=True)
             serializer.is_valid(raise_exception=True)
-            order = serializer.save()
-
-            new_status = order.order_status
-            create_order_log(
-                order, old_status, new_status, user=request.user, comment=comment
-            )
 
             # ---------------------------------------------------------
-            # 3️⃣ Handle inventory sync for products and status changes
+            # 3️⃣ Handle order update, inventory sync, and YDM push atomically
             # ---------------------------------------------------------
             inventoried_statuses = [
                 "Pending",
@@ -1632,19 +1634,21 @@ class OrderDetailUpdateView(generics.RetrieveUpdateAPIView):
                 "Returned By Pathao",
             ]
 
-            old_status_sync = instance.order_status
-            new_status_sync = modified_data.get("order_status", old_status_sync)
-
-            was_active = old_status_sync in inventoried_statuses
-            is_active = new_status_sync in inventoried_statuses
-
-            is_returning = new_status_sync in return_statuses
-            was_returning = old_status_sync in return_statuses
-
-            products_updated = order_products is not None
-            status_changed = new_status_sync != old_status_sync
-
             with transaction.atomic():
+                order = serializer.save()
+
+                old_status_sync = instance.order_status
+                new_status_sync = modified_data.get("order_status", old_status_sync)
+
+                was_active = old_status_sync in inventoried_statuses
+                is_active = new_status_sync in inventoried_statuses
+
+                is_returning = new_status_sync in return_statuses
+                was_returning = old_status_sync in return_statuses
+
+                products_updated = order_products is not None
+                status_changed = new_status_sync != old_status_sync
+
                 if products_updated:
                     # If it was active, restore the OLD products back to stock
                     if was_active:
@@ -1679,26 +1683,41 @@ class OrderDetailUpdateView(generics.RetrieveUpdateAPIView):
                         # Deduct CURRENT products from stock
                         deduct_order_inventory(order, request.user)
 
-            # Update promo code usage if changed and provided
-            if (
-                "promo_code" in modified_data
-                and instance.promo_code != promo_code_instance
-            ):
-                if instance.promo_code:
-                    # Decrease usage count of old promo code
-                    instance.promo_code.times_used -= 1
-                    instance.promo_code.save()
+                # Push to YDM & clear stale Daraz tracking/package codes if transitioning to YDM
+                sync_order_to_ydm_if_needed(order, old_status, previous_logistics)
 
-                # Increase usage count of new promo code
-                promo_code_instance.times_used += 1
-                promo_code_instance.save()
+                new_status = order.order_status
+                create_order_log(
+                    order, old_status, new_status, user=request.user, comment=comment
+                )
 
-                # Update order's promo code
-                instance.promo_code = promo_code_instance
-                instance.save()
+                # Update promo code usage if changed and provided
+                if (
+                    "promo_code" in modified_data
+                    and instance.promo_code != promo_code_instance
+                ):
+                    if instance.promo_code:
+                        # Decrease usage count of old promo code
+                        instance.promo_code.times_used -= 1
+                        instance.promo_code.save()
 
-            return Response(serializer.data)
+                    # Increase usage count of new promo code
+                    promo_code_instance.times_used += 1
+                    promo_code_instance.save()
 
+                    # Update order's promo code
+                    instance.promo_code = promo_code_instance
+                    instance.save()
+
+            order.refresh_from_db()
+            return Response(self.get_serializer(order).data)
+
+        except ValidationError as e:
+            detail = e.detail[0] if isinstance(e.detail, list) and e.detail else e.detail
+            return Response(
+                {"error": str(detail), "detail": e.detail},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
         except Exception as e:
             return Response(
                 {"error": f"Failed to update order: {str(e)}"},

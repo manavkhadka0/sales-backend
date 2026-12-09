@@ -141,30 +141,22 @@ def handle_free_delivery_toggle(order, new_is_delivery_free):
     order.is_delivery_free = is_free
 
 
-def resolve_order_logistics_and_status(logistics, order_status, current_status):
+def resolve_order_logistics_and_status(
+    logistics, order_status, current_status, current_logistics=None
+):
     """
     Resolves conflict or shortcuts between logistics and order_status.
     """
-    resolved_logistics = logistics
-    resolved_status = order_status
+    from sales.services.order_logistics_service import (
+        resolve_order_logistics_and_status as _resolve_order_logistics_and_status,
+    )
 
-    if logistics == "YDM":
-        resolved_status = "Sent to YDM"
-    elif logistics == "DASH" and current_status == "Sent to YDM":
-        resolved_status = "Pending"
-
-    if order_status == "Sent to YDM":
-        resolved_logistics = "YDM"
-    elif order_status == "Sent to Dash":
-        resolved_logistics = "DASH"
-    elif order_status == "Sent to Daraz":
-        resolved_logistics = "Daraz"
-    elif order_status == "Sent to PicknDrop":
-        resolved_logistics = "PicknDrop"
-    elif order_status == "Sent to Pathao":
-        resolved_logistics = "Pathao"
-
-    return resolved_logistics, resolved_status
+    return _resolve_order_logistics_and_status(
+        logistics,
+        order_status,
+        current_status,
+        current_logistics=current_logistics,
+    )
 
 
 def restore_order_inventory(order, user):
