@@ -352,6 +352,7 @@ class Order(models.Model):
     tracking_code = models.CharField(max_length=255, blank=True, null=True)
     package_code = models.CharField(max_length=255, blank=True, null=True)
     is_delivery_free = models.BooleanField(default=False)
+    bill_no = models.CharField(max_length=255, blank=True, null=True)
 
     def __str__(self):
         return f"{self.full_name} - {self.order_status}"

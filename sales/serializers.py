@@ -209,6 +209,7 @@ class OrderSerializer(serializers.ModelSerializer):
             "payment_screenshot",
             "order_status",
             "date",
+            "bill_no",
             "created_at",
             "updated_at",
             "order_products",

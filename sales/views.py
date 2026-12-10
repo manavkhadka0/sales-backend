@@ -31,7 +31,7 @@ from rest_framework.views import APIView
 
 from account.models import CustomUser, Distributor, Factory, Franchise
 from core.middleware import get_current_db_name, set_current_db_name
-from logistics.models import AssignOrder, OrderChangeLog
+from logistics.models import AssignOrder
 from logistics.utils import create_order_log
 
 from .constants import EXCLUDED_STATUSES
@@ -584,6 +584,7 @@ class OrderListCreateView(generics.ListCreateAPIView):
                 "logistics": request.data.get("logistics"),
                 "location": request.data.get("location"),
                 "country_code": request.data.get("country_code"),
+                "bill_no": request.data.get("bill_no"),
                 "order_products": order_products,
             }
 
@@ -942,9 +943,7 @@ class OrderUpdateView(generics.UpdateAPIView):
         req_status = request.data.get("order_status", None) or None
 
         data = (
-            request.data.copy()
-            if hasattr(request.data, "copy")
-            else dict(request.data)
+            request.data.copy() if hasattr(request.data, "copy") else dict(request.data)
         )
 
         # -----------------------------------------
@@ -1020,7 +1019,11 @@ class OrderUpdateView(generics.UpdateAPIView):
             # -----------------------------------------
             if new_status != previous_status:
                 create_order_log(
-                    order, previous_status, new_status, user=request.user, comment=comment
+                    order,
+                    previous_status,
+                    new_status,
+                    user=request.user,
+                    comment=comment,
                 )
                 # If logistics is YDM, manage the cancelled charge on AssignOrder based on status transitions
                 if order.logistics == "YDM":
@@ -1555,6 +1558,7 @@ class OrderDetailUpdateView(generics.RetrieveUpdateAPIView):
                 "promo_code",
                 "remarks",
                 "location",
+                "bill_no",
                 "prepaid_amount",
                 "delivery_type",
                 "country_code",
@@ -1713,7 +1717,9 @@ class OrderDetailUpdateView(generics.RetrieveUpdateAPIView):
             return Response(self.get_serializer(order).data)
 
         except ValidationError as e:
-            detail = e.detail[0] if isinstance(e.detail, list) and e.detail else e.detail
+            detail = (
+                e.detail[0] if isinstance(e.detail, list) and e.detail else e.detail
+            )
             return Response(
                 {"error": str(detail), "detail": e.detail},
                 status=status.HTTP_400_BAD_REQUEST,

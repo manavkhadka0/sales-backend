@@ -81,12 +81,10 @@ class FetchAndSavePicknDropBranches(APIView):
                 )
                 saved_locations.append(location.name)
 
-            return Response(
-                {
-                    "status": "success",
-                    "saved_locations_count": len(saved_locations),
-                }
-            )
+            return Response({
+                "status": "success",
+                "saved_locations_count": len(saved_locations),
+            })
 
         except requests.RequestException as e:
             return Response(
