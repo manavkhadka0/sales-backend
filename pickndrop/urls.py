@@ -3,6 +3,7 @@ from django.urls import path
 
 from .views import (
     FetchAndSavePicknDropBranches,
+    PickNDropCreateWebhookView,
     PickNDropListCreateView,
     PickNDropWebhookView,
     SendOrderToPicknDropByIdView,
@@ -26,5 +27,10 @@ urlpatterns = [
     ),
     path(
         "pickndrop/webhook/", PickNDropWebhookView.as_view(), name="pickndrop-webhook"
+    ),
+    path(
+        "pickndrop/create-webhook/",
+        PickNDropCreateWebhookView.as_view(),
+        name="pickndrop-create-webhook",
     ),
 ]

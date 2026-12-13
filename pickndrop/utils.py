@@ -15,8 +15,8 @@ def create_pickndrop_order(order, pickndrop):
         dict: API response from Frappe
     """
 
-    base_url = os.getenv("PICKNDROP_BASE_URL")
-    endpoint = f"{base_url}/api/method/logi360.api.create_order"
+    base_url = (os.getenv("PICKNDROP_BASE_URL") or "").rstrip("/")
+    endpoint = f"{base_url}/api/v2/method/logi360.api.create_order"
 
     client_key = pickndrop.client_key
     client_secret = pickndrop.client_secret
@@ -33,9 +33,9 @@ def create_pickndrop_order(order, pickndrop):
     order_items = order.order_products.all()
 
     if order_items.exists():
-        order_description = ", ".join(
-            [f"{item.product.product.name} x {item.quantity}" for item in order_items]
-        )
+        order_description = ", ".join([
+            f"{item.product.product.name} x {item.quantity}" for item in order_items
+        ])
     else:
         order_description = order.order_code
 
@@ -63,7 +63,15 @@ def create_pickndrop_order(order, pickndrop):
 
     try:
         response = requests.post(endpoint, json=payload, headers=headers, timeout=10)
-        data = response.json()
+        try:
+            data = response.json()
+            print("PickNDrop create_webhook response:", response.status_code, data)
+        except ValueError:
+            return {
+                "status": "error",
+                "message": f"PickNDrop returned non-JSON response (HTTP {response.status_code})",
+                "response": response.text[:500],
+            }
 
         # ------------------------------
         # HANDLE FAILURE RESPONSE (400)
@@ -79,14 +87,13 @@ def create_pickndrop_order(order, pickndrop):
         # ------------------------------
         # HANDLE SUCCESS RESPONSE (200)
         # ------------------------------
-        message = data.get("message", {})
-        if message.get("status") == "success":
+        message = data.get("data") or data.get("message") or {}
+        if isinstance(message, dict) and message.get("status") == "success":
             delivery_data = message.get("data", {})
             tracking_url = delivery_data.get("tracking_url")
-            tracking_code = None
-
-            if tracking_url:
-                tracking_code = tracking_url.rstrip("/").split("/")[-1]
+            tracking_code = delivery_data.get("orderID") or (
+                tracking_url.rstrip("/").split("/")[-1] if tracking_url else None
+            )
 
             # SAVE LOGISTICS + TRACKING CODE
             order.logistics = "PicknDrop"
@@ -109,5 +116,59 @@ def create_pickndrop_order(order, pickndrop):
             "response": data,
         }
 
+    except requests.RequestException as e:
+        return {"status": "error", "message": str(e)}
+
+
+def register_pickndrop_webhook(pickndrop, request_url, webhook_secret, enabled=True):
+    """
+    Create or update the webhook URL and secret on PickNDrop.
+    """
+    base_url = (os.getenv("PICKNDROP_BASE_URL") or "").rstrip("/")
+    endpoint = f"{base_url}/api/v2/create_webhook"
+
+    headers = {
+        "Authorization": f"token {pickndrop.client_key}:{pickndrop.client_secret}",
+        "Content-Type": "application/json",
+    }
+    payload = {
+        "request_url": request_url,
+        "webhook_secret": webhook_secret,
+        "enabled": bool(enabled),
+    }
+    print("PickNDrop create_webhook endpoint:", endpoint)
+    print("PickNDrop create_webhook payload:", payload)
+
+    try:
+        response = requests.post(endpoint, json=payload, headers=headers, timeout=10)
+        try:
+            data = response.json()
+            print("PickNDrop create_webhook response:", response.status_code, data)
+        except ValueError:
+            return {
+                "status": "error",
+                "message": f"PickNDrop returned non-JSON response (HTTP {response.status_code})",
+                "response": response.text[:500],
+            }
+
+        inner = data.get("data") or data.get("message") or data
+        if (
+            response.status_code == 200
+            and isinstance(inner, dict)
+            and inner.get("status") == "success"
+        ):
+            return {
+                "status": "success",
+                "message": inner.get("message", "Webhook created successfully"),
+                "data": inner,
+            }
+
+        return {
+            "status": "error",
+            "message": inner.get("message", "Failed to create/update PickNDrop webhook")
+            if isinstance(inner, dict)
+            else "Failed to create/update PickNDrop webhook",
+            "details": data,
+        }
     except requests.RequestException as e:
         return {"status": "error", "message": str(e)}

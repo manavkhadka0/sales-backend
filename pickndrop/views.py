@@ -2,6 +2,7 @@
 import os
 
 import requests
+from django.db import transaction
 from dotenv import load_dotenv
 from rest_framework import status
 from rest_framework.generics import ListCreateAPIView
@@ -9,10 +10,14 @@ from rest_framework.permissions import AllowAny, IsAuthenticated
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
+from logistics.models import OrderChangeLog
+from logistics.utils import create_order_log
 from pickndrop.models import PickNDrop
 from pickndrop.serializers import PickNDropSerializer
-from pickndrop.utils import create_pickndrop_order
+from pickndrop.utils import create_pickndrop_order, register_pickndrop_webhook
 from sales.models import Inventory, Location, Order, OrderProduct
+
+SENT_TO_PICKNDROP = "Sent to PicknDrop"
 
 load_dotenv()
 
@@ -102,14 +107,40 @@ class SendOrderToPicknDropByIdView(APIView):
             return Response({"error": "User does not have a franchise."}, status=400)
 
         try:
-            order = Order.objects.get(id=order_id)
             pickndrop_obj = PickNDrop.objects.get(franchise=user.franchise)
-        except Order.DoesNotExist:
-            return Response({"error": "Order not found."}, status=404)
         except PickNDrop.DoesNotExist:
             return Response({"error": "PickNDrop credentials not found."}, status=404)
 
-        result = create_pickndrop_order(order, pickndrop_obj)
+        with transaction.atomic():
+            try:
+                order = Order.objects.select_for_update().get(id=order_id)
+            except Order.DoesNotExist:
+                return Response({"error": "Order not found."}, status=404)
+
+            already_sent = OrderChangeLog.objects.filter(
+                order=order, new_status=SENT_TO_PICKNDROP
+            ).exists() or (order.logistics == "PicknDrop" and bool(order.tracking_code))
+            if already_sent:
+                return Response(
+                    {
+                        "status": "error",
+                        "message": "Order has already been sent to PicknDrop.",
+                    },
+                    status=400,
+                )
+
+            previous_status = order.order_status
+            result = create_pickndrop_order(order, pickndrop_obj)
+            if isinstance(result, dict) and result.get("status") == "success":
+                OrderChangeLog.objects.create(
+                    order=order,
+                    user=user,
+                    old_status=previous_status,
+                    new_status=SENT_TO_PICKNDROP,
+                    comment="Sent to PicknDrop",
+                )
+
+        print("PickNDrop response:", result)
 
         # Frappe Authentication error
         if "exception" in result:
@@ -210,8 +241,14 @@ class PickNDropWebhookView(APIView):
 
     def post(self, request):
         payload = request.data
+        print("PickNDrop webhook payload:", payload)
 
-        tracking_number = payload.get("order_id")
+        tracking_number = (
+            payload.get("orderId")
+            or payload.get("orderID")
+            or payload.get("order_id")
+            or payload.get("tracking_number")
+        )
         status = payload.get("status")
         comments = payload.get("comments", "")
 
@@ -255,6 +292,13 @@ class PickNDropWebhookView(APIView):
             order.remarks = f"{existing}\nWebhook: {comments}"
 
         order.save(update_fields=["order_status", "remarks"])
+
+        create_order_log(
+            order,
+            previous_status,
+            mapped_status,
+            comment=comments or f"PicknDrop webhook: {status}",
+        )
 
         # -----------------------------------------
         # 6️⃣ HANDLE ORDER CANCELLATION / RETURNS
@@ -301,3 +345,42 @@ class PickNDropWebhookView(APIView):
             },
             status=200,
         )
+
+
+class PickNDropCreateWebhookView(APIView):
+    """
+    Create or update the webhook URL and secret on PickNDrop.
+    """
+
+    permission_classes = [IsAuthenticated]
+
+    def post(self, request):
+        user = request.user
+        if not hasattr(user, "franchise") or not user.franchise:
+            return Response({"error": "User does not have a franchise."}, status=400)
+
+        try:
+            pickndrop_obj = PickNDrop.objects.get(franchise=user.franchise)
+        except PickNDrop.DoesNotExist:
+            return Response({"error": "PickNDrop credentials not found."}, status=404)
+
+        backend_url = (os.getenv("BACKEND_URL") or "").rstrip("/")
+        request_url = request.data.get("request_url") or (
+            f"{backend_url}/api/pickndrop/webhook/" if backend_url else ""
+        )
+        webhook_secret = (user.franchise.name or "").lower()
+        enabled = request.data.get("enabled", True)
+
+        if not request_url or not webhook_secret:
+            return Response(
+                {
+                    "error": "BACKEND_URL or request_url, and webhook_secret are required."
+                },
+                status=400,
+            )
+
+        result = register_pickndrop_webhook(
+            pickndrop_obj, request_url, webhook_secret, enabled=enabled
+        )
+        status_code = 200 if result.get("status") == "success" else 400
+        return Response(result, status=status_code)
