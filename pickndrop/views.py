@@ -368,7 +368,7 @@ class PickNDropCreateWebhookView(APIView):
         request_url = request.data.get("request_url") or (
             f"{backend_url}/api/pickndrop/webhook/" if backend_url else ""
         )
-        webhook_secret = "-".join((user.franchise.name or "").lower().split())
+        webhook_secret = "_".join((user.franchise.name or "").lower().split())
         enabled = request.data.get("enabled", True)
 
         if not request_url or not webhook_secret:
