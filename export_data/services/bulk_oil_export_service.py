@@ -235,9 +235,16 @@ class BulkOilExportService:
         """Populates an orders table worksheet."""
         ws.views.sheetView[0].showGridLines = True
 
+        include_bill_no = any(
+            (getattr(order, "bill_no", None) or "").strip() for order in orders
+        )
+        headers = list(cls.HEADERS)
+        if include_bill_no:
+            headers.append("Bill No")
+
         # Header Row
         ws.row_dimensions[1].height = 28
-        for col_idx, header in enumerate(cls.HEADERS, 1):
+        for col_idx, header in enumerate(headers, 1):
             cell = ws.cell(row=1, column=col_idx, value=header)
             cell.font = cls.HEADER_FONT
             cell.fill = cls.HEADER_FILL
@@ -274,6 +281,8 @@ class BulkOilExportService:
                 order.order_code or "",
                 order.remarks or "",
             ]
+            if include_bill_no:
+                row_data.append((order.bill_no or "").strip())
 
             ws.row_dimensions[row_idx].height = 20
             for col_idx, val in enumerate(row_data, 1):
@@ -297,7 +306,7 @@ class BulkOilExportService:
             11: total_oil_bottles,
         }
 
-        for col_idx in range(1, len(cls.HEADERS) + 1):
+        for col_idx in range(1, len(headers) + 1):
             val = summary_values.get(col_idx, "")
             cell = ws.cell(row=summary_row_idx, column=col_idx, value=val)
             cell.font = cls.TOTAL_FONT

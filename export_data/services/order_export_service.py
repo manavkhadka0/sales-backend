@@ -4,7 +4,7 @@ from typing import List
 
 import openpyxl
 from django.conf import settings
-from django.db.models import Case, Prefetch, When
+from django.db.models import Case, Prefetch, Q, When
 from django.http import HttpResponse
 from django.utils import timezone
 from openpyxl.utils import get_column_letter
@@ -506,7 +506,13 @@ class OrderExportService:
         response["Content-Disposition"] = f'attachment; filename="{filename}"'
 
         writer = csv.writer(response)
-        writer.writerow(cls.GENERAL_CSV_HEADERS)
+        include_bill_no = orders.exclude(
+            Q(bill_no__isnull=True) | Q(bill_no="")
+        ).exists()
+        headers = list(cls.GENERAL_CSV_HEADERS)
+        if include_bill_no:
+            headers.append("Bill No")
+        writer.writerow(headers)
 
         overall_total_price = 0.0
 
@@ -547,7 +553,7 @@ class OrderExportService:
             )
             franchise_name = order.franchise.name if order.franchise else ""
 
-            writer.writerow([
+            row = [
                 created_at_str,
                 order.order_code or str(order.id),
                 franchise_name,
@@ -564,7 +570,10 @@ class OrderExportService:
                 payment_status,
                 order.order_status or "",
                 order.remarks or "",
-            ])
+            ]
+            if include_bill_no:
+                row.append((order.bill_no or "").strip())
+            writer.writerow(row)
 
         # Write total amount of the total price after 1 row gap (side by side)
         total_sum_formatted = (

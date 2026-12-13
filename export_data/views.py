@@ -27,6 +27,14 @@ from .services import (
     OrderExportService,
 )
 
+
+def _orders_have_bill_no(orders):
+    """True when at least one order has a non-empty bill number."""
+    if isinstance(orders, (list, tuple)):
+        return any((getattr(order, "bill_no", None) or "").strip() for order in orders)
+    return orders.exclude(Q(bill_no__isnull=True) | Q(bill_no="")).exists()
+
+
 # Create your views here.
 
 
@@ -73,8 +81,8 @@ class OrderCSVExportView(generics.GenericAPIView):
             # Create CSV writer
             writer = csv.writer(response)
 
-            # Write header row with new fields
-            writer.writerow([
+            include_bill_no = _orders_have_bill_no(orders)
+            headers = [
                 "Customer Name",
                 "Contact Number",
                 "Alternative Number",
@@ -86,7 +94,10 @@ class OrderCSVExportView(generics.GenericAPIView):
                 "Product Price",
                 "Payment Type",
                 "Client Note",
-            ])
+            ]
+            if include_bill_no:
+                headers.append("Bill No")
+            writer.writerow(headers)
 
             # Write data rows
             for order in orders:
@@ -115,7 +126,7 @@ class OrderCSVExportView(generics.GenericAPIView):
                     address_parts.append(order.city)
                 full_address = ", ".join(address_parts)
 
-                writer.writerow([
+                row = [
                     order.full_name,  # Customer Name
                     order.phone_number,  # Contact Number
                     order.alternate_phone_number or "",  # Alternative Number
@@ -127,7 +138,10 @@ class OrderCSVExportView(generics.GenericAPIView):
                     product_price,  # Product Price
                     payment_type,  # Payment Type
                     order.remarks or "",  # Client Note
-                ])
+                ]
+                if include_bill_no:
+                    row.append((order.bill_no or "").strip())
+                writer.writerow(row)
 
             # After successful export, update all processed orders to "Sent to Dash"
             orders.update(order_status="Sent to Dash")
@@ -205,8 +219,8 @@ class SalesPersonOrderCSVExportView(generics.GenericAPIView):
             # Create CSV writer
             writer = csv.writer(response)
 
-            # Write header row with new fields
-            writer.writerow([
+            include_bill_no = _orders_have_bill_no(orders)
+            headers = [
                 "Date",
                 "Customer Name",
                 "Contact Number",
@@ -217,7 +231,10 @@ class SalesPersonOrderCSVExportView(generics.GenericAPIView):
                 "Payment Type",
                 "Order Status",
                 "Remarks",
-            ])
+            ]
+            if include_bill_no:
+                headers.append("Bill No")
+            writer.writerow(headers)
 
             # Initialize summary variables
             total_orders = 0
@@ -250,7 +267,7 @@ class SalesPersonOrderCSVExportView(generics.GenericAPIView):
                     total_cancelled_orders += 1
                     total_cancelled_amount += product_price
 
-                writer.writerow([
+                row = [
                     timezone.localtime(order.created_at).strftime("%Y-%m-%d %H:%M:%S"),
                     order.full_name,  # Customer Name
                     order.phone_number,  # Contact Number
@@ -265,7 +282,10 @@ class SalesPersonOrderCSVExportView(generics.GenericAPIView):
                     (f" ({order.prepaid_amount})" if order.prepaid_amount else ""),
                     order.order_status,
                     order.remarks or "",  # Client Note
-                ])
+                ]
+                if include_bill_no:
+                    row.append((order.bill_no or "").strip())
+                writer.writerow(row)
 
             # Add summary statistics
             writer.writerow([])  # Empty row for spacing
@@ -392,7 +412,8 @@ class SalesSummaryExportView(APIView):
             # Report Title and Date Range
             # 1. Write Order Data Table
             writer.writerow(["ORDER DETAILS"])
-            writer.writerow([
+            include_bill_no = _orders_have_bill_no(orders)
+            order_headers = [
                 "Date",
                 "Customer Name",
                 "Contact Number",
@@ -406,7 +427,10 @@ class SalesSummaryExportView(APIView):
                 "Payment Type",
                 "Order Status",
                 "Client Note",
-            ])
+            ]
+            if include_bill_no:
+                order_headers.append("Bill No")
+            writer.writerow(order_headers)
 
             for order in orders:
                 products = OrderProduct.objects.filter(order=order)
@@ -427,7 +451,7 @@ class SalesSummaryExportView(APIView):
                     address_parts.append(order.city)
                 full_address = ", ".join(address_parts)
 
-                writer.writerow([
+                row = [
                     timezone.localtime(order.created_at).strftime("%Y-%m-%d %H:%M:%S"),
                     order.full_name,
                     order.phone_number,
@@ -441,7 +465,10 @@ class SalesSummaryExportView(APIView):
                     payment_type,
                     order.order_status,
                     order.remarks or "",
-                ])
+                ]
+                if include_bill_no:
+                    row.append((order.bill_no or "").strip())
+                writer.writerow(row)
 
             # 2. Blank row before summary
             writer.writerow([])
@@ -543,7 +570,8 @@ class PackagingSentToDashSummaryCSVView(APIView):
 
         # 1. Write Order Data Table
         writer.writerow(["ORDER DETAILS"])
-        writer.writerow([
+        include_bill_no = _orders_have_bill_no(orders)
+        order_headers = [
             "Date",
             "Customer Name",
             "Contact Number",
@@ -556,7 +584,10 @@ class PackagingSentToDashSummaryCSVView(APIView):
             "Payment Type",
             "Order Status",
             "Dash Delivery Charge",
-        ])
+        ]
+        if include_bill_no:
+            order_headers.append("Bill No")
+        writer.writerow(order_headers)
 
         for order in orders:
             products = OrderProduct.objects.filter(order=order)
@@ -577,7 +608,7 @@ class PackagingSentToDashSummaryCSVView(APIView):
                 address_parts.append(order.city)
             full_address = ", ".join(address_parts)
 
-            writer.writerow([
+            row = [
                 timezone.localtime(order.created_at).strftime("%Y-%m-%d %H:%M:%S"),
                 order.full_name,
                 order.phone_number,
@@ -590,7 +621,10 @@ class PackagingSentToDashSummaryCSVView(APIView):
                 payment_type,
                 order.order_status,
                 "",
-            ])
+            ]
+            if include_bill_no:
+                row.append((order.bill_no or "").strip())
+            writer.writerow(row)
 
         # 2. Blank row before summary
         writer.writerow([])
@@ -1021,7 +1055,8 @@ def export_orders_csv_api(request):
         writer = csv.writer(response)
 
         # Write header row matching the existing format
-        writer.writerow([
+        include_bill_no = _orders_have_bill_no(filtered_orders)
+        headers = [
             "Date",
             "Customer Name",
             "Contact Number",
@@ -1036,7 +1071,10 @@ def export_orders_csv_api(request):
             "Payment Type",
             "Order Status",
             "Remarks",
-        ])
+        ]
+        if include_bill_no:
+            headers.append("Bill No")
+        writer.writerow(headers)
 
         # Excluded statuses for summary calculations
         excluded_statuses = [
@@ -1282,7 +1320,7 @@ def export_orders_csv_api(request):
             if order.prepaid_amount:
                 payment_type += f" ({order.prepaid_amount})"
 
-            writer.writerow([
+            row = [
                 order.created_at.strftime("%Y-%m-%d %H:%M:%S")
                 if order.created_at
                 else "",  # Date
@@ -1299,7 +1337,10 @@ def export_orders_csv_api(request):
                 payment_type,  # Payment Type
                 order.order_status,  # Order Status
                 order.remarks or "",  # Remarks
-            ])
+            ]
+            if include_bill_no:
+                row.append((order.bill_no or "").strip())
+            writer.writerow(row)
 
         # Add summary statistics at the end
         writer.writerow([])  # Empty row for spacing
@@ -1890,8 +1931,9 @@ class YachuFullOrderExportView(APIView):
         # -- PASS 2: stream rows via generator --------------------------------
         filename = f"yachu_orders_{timezone.localtime().strftime('%Y%m%d_%H%M%S')}.csv"
 
+        include_bill_no = _orders_have_bill_no(base_qs)
         response = StreamingHttpResponse(
-            self._generate_rows(base_qs, product_names),
+            self._generate_rows(base_qs, product_names, include_bill_no),
             content_type="text/csv; charset=utf-8-sig",  # utf-8-sig adds BOM for Excel
         )
         response["Content-Disposition"] = f'attachment; filename="{filename}"'
@@ -1899,7 +1941,7 @@ class YachuFullOrderExportView(APIView):
 
     # ---------- generator ---------------------------------------------------
 
-    def _generate_rows(self, queryset, product_names):
+    def _generate_rows(self, queryset, product_names, include_bill_no=False):
         """
         Generator that yields CSV-encoded bytes one row at a time.
         Uses a StringIO / csv.writer pair so we never build the whole
@@ -1925,6 +1967,8 @@ class YachuFullOrderExportView(APIView):
             "Logistics",
             "Order Status",
         ]
+        if include_bill_no:
+            fixed_headers.append("Bill No")
         yield self._echo_row(buf, writer, fixed_headers + product_names)
 
         # -- data rows --------------------------------------------------------
@@ -1967,6 +2011,8 @@ class YachuFullOrderExportView(APIView):
                 order.logistics or "",
                 order.order_status or "",
             ]
+            if include_bill_no:
+                fixed_values.append((order.bill_no or "").strip())
 
             # One column per product — 0 if the product wasn't in this order
             product_values = [product_qty.get(name, 0) for name in product_names]
@@ -2056,6 +2102,7 @@ class UniqueOldOrdersExcelExportView(APIView):
         center_alignment = Alignment(horizontal="center", vertical="center")
 
         # Header Row
+        include_bill_no = _orders_have_bill_no(unique_orders)
         headers = [
             "S.N.",
             "Order Code",
@@ -2074,6 +2121,8 @@ class UniqueOldOrdersExcelExportView(APIView):
             "Order Status",
             "Remarks",
         ]
+        if include_bill_no:
+            headers.append("Bill No")
 
         ws.append(headers)
 
@@ -2113,6 +2162,8 @@ class UniqueOldOrdersExcelExportView(APIView):
                 order.order_status,
                 order.remarks or "",
             ]
+            if include_bill_no:
+                row_data.append((order.bill_no or "").strip())
 
             ws.append(row_data)
 
@@ -2232,6 +2283,7 @@ class RemainingOldOrdersExcelExportView(APIView):
         center_alignment = Alignment(horizontal="center", vertical="center")
 
         # Header Row
+        include_bill_no = _orders_have_bill_no(orders_qs)
         headers = [
             "S.N.",
             "Order Code",
@@ -2250,6 +2302,8 @@ class RemainingOldOrdersExcelExportView(APIView):
             "Order Status",
             "Remarks",
         ]
+        if include_bill_no:
+            headers.append("Bill No")
 
         ws.append(headers)
 
@@ -2291,6 +2345,8 @@ class RemainingOldOrdersExcelExportView(APIView):
                 order.order_status,
                 order.remarks or "",
             ]
+            if include_bill_no:
+                row_data.append((order.bill_no or "").strip())
 
             ws.append(row_data)
 
