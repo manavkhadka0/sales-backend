@@ -11,6 +11,7 @@ class TreatmentType(models.TextChoices):
     HOME_OIL = "home_oil", "Home Oil"
     ONE_TIME_SERVICE = "one_time_service", "One Time Service"
     FREE_SERVICE = "free_service", "Free Service"
+    BOTTLE_BY_SERVICE = "bottle_by_service", "Bottle By Service"
 
 
 class PackageChoice(models.TextChoices):

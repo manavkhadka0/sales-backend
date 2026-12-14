@@ -30,7 +30,9 @@ class TreatmentService:
         cls, validated_data, images_data=None, initial_payment_data=None
     ):
         """
-        Creates a new CustomerTreatment record, attaches images, and automatically records initial payment in PaymentHistory.
+        Creates a new CustomerTreatment record, attaches images, and records
+        an initial payment only when a paid amount is explicitly provided.
+        total_amount is the fee due and is not treated as money already collected.
         """
         images_from_val = validated_data.pop("images", None)
         passed_images_data = validated_data.pop("images_data", None)
@@ -48,15 +50,14 @@ class TreatmentService:
                 cls.validate_day_number(customer.treatment_type, day_number)
                 Image.objects.create(customer_treatment=customer, **img_data)
 
-        # Automatically record initial payment history entry if customer paid an amount on registration
+        # Record an initial payment only when the client sends a paid amount.
+        # total_amount is the amount due, not the amount collected.
         if customer.treatment_type != TreatmentType.FREE_SERVICE:
             payment_amount = None
             if payment_info and isinstance(payment_info, dict) and payment_info.get("amount"):
                 payment_amount = float(payment_info.get("amount"))
             elif customer.paid_amount is not None and float(customer.paid_amount) > 0:
                 payment_amount = float(customer.paid_amount)
-            elif customer.total_amount is not None and float(customer.total_amount) > 0:
-                payment_amount = float(customer.total_amount)
 
             if payment_amount and payment_amount > 0:
                 if customer.paid_amount is None:
