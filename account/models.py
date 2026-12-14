@@ -44,6 +44,8 @@ class CustomUser(AbstractUser):
         ("YDM_Rider", "YDM Rider"),
         ("YDM_Operator", "YDM Operator"),
         ("Packaging", "Packaging"),
+        ("InventorySupervisor", "Inventory Supervisor"),
+        ("OrderSupervisor", "Order Supervisor"),
         ("Others", "Others"),
     )
     phone_number = models.CharField(max_length=20)

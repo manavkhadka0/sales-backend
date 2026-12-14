@@ -27,6 +27,7 @@ from .views import (
     OrderDetailUpdateView,
     OrderExportCSVView,
     OrderListCreateView,
+    OrderSearchView,
     OrderUpdateView,
     ProductListView,
     PromoCodeDetailView,
@@ -87,6 +88,7 @@ urlpatterns = [
     path(
         "orders/", OrderListCreateView.as_view(), name="order-create"
     ),  # URL for creating orders
+    path("orders/search/", OrderSearchView.as_view(), name="order-search"),
     path(
         "orders/franchise/<int:franchise_id>/",
         FranchiseOrdersListView.as_view(),

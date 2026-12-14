@@ -12,7 +12,8 @@ from dateutil.relativedelta import relativedelta
 from django.conf import settings
 from django.contrib.auth.models import User
 from django.db import transaction
-from django.db.models import F, Q, Sum
+from django.db.models import F, IntegerField, OuterRef, Q, Subquery, Sum
+from django.db.models.functions import Coalesce
 from django.http import HttpResponse, JsonResponse
 from django.utils import timezone
 from django.utils.dateparse import parse_date, parse_datetime
@@ -303,14 +304,11 @@ class FranchiseInventoryListView(generics.ListAPIView):
     def list(self, request, *args, **kwargs):
         user = self.request.user
 
-        if user.role == "SuperAdmin":
-            # Get all franchises with their distributors
-            franchises = (
-                Franchise.objects
-                .filter(distributor__factory=user.factory)
-                .prefetch_related("inventory", "distributor")
-                .all()
-            )
+        if user.role in ("SuperAdmin", "InventorySupervisor"):
+            # Franchises under this user's factory only
+            franchises = Franchise.objects.filter(
+                distributor__factory=user.factory
+            ).prefetch_related("inventory", "distributor")
             inventory_summary = {}
 
             for franchise in franchises:
@@ -518,6 +516,91 @@ class FranchiseOrdersListView(generics.ListAPIView):
             return Order.objects.none()
 
         return Order.objects.filter(franchise_id=franchise_id).order_by("-id")
+
+
+class OrderSearchView(generics.ListAPIView):
+    """
+    Search orders across every factory, distributor, and franchise.
+
+    Office Visit orders are excluded unless they are bulk oil-bottle orders
+    (combined oil bottle quantity of 3 or more).
+    """
+
+    serializer_class = OrderSerializer
+    permission_classes = [IsAuthenticated]
+    filterset_class = OrderFilter
+    filter_backends = [
+        DjangoFilterBackend,
+        rest_filters.SearchFilter,
+        rest_filters.OrderingFilter,
+    ]
+    search_fields = [
+        "phone_number",
+        "alternate_phone_number",
+        "full_name",
+        "order_code",
+        "delivery_address",
+        "city",
+        "bill_no",
+    ]
+    ordering_fields = ["__all__"]
+    pagination_class = CustomPagination
+
+    def get_queryset(self):
+        if getattr(self.request.user, "role", None) != "OrderSupervisor":
+            return Order.objects.none()
+
+        oil_bottle_qty = (
+            OrderProduct.objects
+            .filter(
+                order_id=OuterRef("pk"),
+                product__product__name__icontains="oil bottle",
+            )
+            .values("order")
+            .annotate(total_qty=Sum("quantity"))
+            .values("total_qty")
+        )
+
+        return (
+            Order.objects
+            .annotate(
+                oil_bottle_qty=Coalesce(
+                    Subquery(oil_bottle_qty, output_field=IntegerField()),
+                    0,
+                )
+            )
+            .filter(~Q(payment_method="Office Visit") | Q(oil_bottle_qty__gte=3))
+            .order_by("-id")
+        )
+
+    def list(self, request, *args, **kwargs):
+        if getattr(request.user, "role", None) != "OrderSupervisor":
+            return Response(
+                {"detail": "Only Order Supervisor can search orders."},
+                status=status.HTTP_403_FORBIDDEN,
+            )
+
+        search = (request.query_params.get("search") or "").strip()
+        if not search:
+            return Response(
+                {"detail": "A search query is required."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        queryset = self.filter_queryset(self.get_queryset())
+        status_filter = request.query_params.get("order_status")
+
+        page = self.paginate_queryset(queryset)
+        if page is not None:
+            serializer = self.get_serializer(page, many=True)
+            serializer_data = append_order_status_comments(
+                serializer.data, status_filter
+            )
+            return self.get_paginated_response(serializer_data)
+
+        serializer = self.get_serializer(queryset, many=True)
+        serializer_data = append_order_status_comments(serializer.data, status_filter)
+        return Response(serializer_data)
 
 
 class OrderListCreateView(generics.ListCreateAPIView):
@@ -1387,6 +1470,9 @@ class UserInventoryLogs(generics.ListAPIView):
 
         if user.role == "SalesPerson":
             return base_queryset.filter(user=user)
+
+        if user.role == "InventorySupervisor":
+            return base_queryset
 
         owner, owner_field = get_owner_by_role(user)
         if owner and owner_field:
